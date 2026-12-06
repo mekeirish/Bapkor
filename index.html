@@ -3194,6 +3194,123 @@ function getNativeKitSteps(appId) {
 
 `;
 }
+function getTtsSteps() {
+  return `      - name: 🗣️ Synthèse vocale native (TextToSpeech)
+        run: |
+          cd capacitor-app
+          if grep -rq "speechSynthesis" www --exclude=capacitor.js --exclude=shims.js --exclude=bridge.js --exclude=background.js --exclude=nativekit.js --exclude=wakenotify.js; then
+            echo "Synthese vocale detectee : activation du plugin natif"
+            npm install @capacitor-community/text-to-speech --legacy-peer-deps
+            MANIFEST="android/app/src/main/AndroidManifest.xml"
+            if ! grep -q "android.intent.action.TTS_SERVICE" "$MANIFEST"; then
+              sed -i 's#</manifest>#    <queries><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>\\n</manifest>#' "$MANIFEST"
+            fi
+
+            cat > www/tts-native.js << 'TTSEOF'
+          (function () {
+            var C = window.Capacitor;
+            var T = C && C.Plugins && C.Plugins.TextToSpeech;
+            if (!T) { console.log('TTS natif : plugin indisponible'); return; }
+            var queue = [];
+            var current = null;
+
+            function Utterance(text) {
+              this.text = text || '';
+              this.lang = '';
+              this.rate = 1;
+              this.pitch = 1;
+              this.volume = 1;
+              this.voice = null;
+              this.onstart = null;
+              this.onend = null;
+              this.onerror = null;
+            }
+
+            function fire(u, name, data) {
+              if (u && typeof u[name] === 'function') { try { u[name](data || {}); } catch (e) {} }
+            }
+
+            function next() {
+              if (current || !queue.length) return;
+              var u = queue.shift();
+              current = u;
+              fire(u, 'onstart');
+              T.speak({
+                text: String(u.text || ''),
+                lang: u.lang || document.documentElement.lang || 'fr-FR',
+                rate: u.rate || 1,
+                pitch: u.pitch || 1,
+                volume: (u.volume === undefined || u.volume === null) ? 1 : u.volume,
+                category: 'playback'
+              }).then(function () {
+                if (current !== u) return;
+                current = null;
+                fire(u, 'onend');
+                next();
+              }).catch(function (err) {
+                if (current !== u) return;
+                current = null;
+                fire(u, 'onerror', { error: String((err && err.message) || err) });
+                next();
+              });
+            }
+
+            var synth = {
+              paused: false,
+              onvoiceschanged: null,
+              speak: function (u) { queue.push(u); next(); },
+              cancel: function () {
+                queue = [];
+                var u = current;
+                current = null;
+                T.stop().catch(function () {});
+                if (u) fire(u, 'onerror', { error: 'canceled' });
+              },
+              pause: function () {},
+              resume: function () {},
+              getVoices: function () { return []; },
+              addEventListener: function () {},
+              removeEventListener: function () {}
+            };
+            Object.defineProperty(synth, 'speaking', { get: function () { return !!current; } });
+            Object.defineProperty(synth, 'pending', { get: function () { return queue.length > 0; } });
+
+            window.SpeechSynthesisUtterance = Utterance;
+            try {
+              Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
+            } catch (e) {
+              window.speechSynthesis = synth;
+            }
+            console.log('TTS natif : actif');
+          })();
+          TTSEOF
+
+            cat > tts-inject.js << 'NODEEOF'
+          var fs = require('fs');
+          var h = process.argv[2];
+          var c = fs.readFileSync(h, 'utf8');
+          if (c.indexOf('tts-native.js') === -1) {
+            var tag = '<script src="tts-native.js"><' + '/script>' + String.fromCharCode(10);
+            var i = Math.max(c.lastIndexOf('</body>'), c.lastIndexOf('</BODY>'));
+            c = (i >= 0) ? c.slice(0, i) + tag + c.slice(i) : c + String.fromCharCode(10) + tag;
+            fs.writeFileSync(h, c, 'utf8');
+          }
+          NODEEOF
+            MAIN_HTML=$(cd www && find . -maxdepth 1 -name "*.html" | head -n 1)
+            if [ -n "$MAIN_HTML" ]; then
+              node tts-inject.js "www/$MAIN_HTML"
+            fi
+            rm -f tts-inject.js
+            npx cap sync android
+
+            if [ ! -d node_modules/@capacitor-community/text-to-speech ]; then echo "ERREUR : plugin TextToSpeech non installe"; exit 1; fi
+            if ! grep -q "tts-native.js" "www/$MAIN_HTML"; then echo "ERREUR : tts-native.js non injecte"; exit 1; fi
+          else
+            echo "Pas de synthese vocale detectee"
+          fi
+
+`;
+}
 function getSdkStep() {
   return `      - name: 🎯 Cible Android 16 (API 36) pour Google Play
         run: |
@@ -4343,7 +4460,7 @@ var audioDiag=''
 if(newYaml.indexOf(audioAnchor)===-1){
   logMsg('⚠️ Ancre workflow introuvable : plugin son interne non injecté','warn');
 }else{
-  newYaml=newYaml.replace(audioAnchor,function(){ return getInternalAudioSteps(appId)+audioDiag+getWakeNotifySteps(appId)+getNativeKitSteps(appId)+(playMode?getPlayModeStep():'')+audioAnchor; });
+  newYaml=newYaml.replace(audioAnchor,function(){ return getInternalAudioSteps(appId)+audioDiag+getWakeNotifySteps(appId)+getNativeKitSteps(appId)+getTtsSteps()+(playMode?getPlayModeStep():'')+audioAnchor; });
 }
 var sdkAnchor='      - name: 🔐 Détection et injection automatique des permissions';
 if(newYaml.indexOf(sdkAnchor)===-1){
