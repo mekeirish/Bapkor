@@ -4917,6 +4917,11 @@ if(typeof BRIDGE_JS==='string' && BRIDGE_JS.length>100){
     logMsg('⚠️ Ligne bridge.js introuvable : téléchargement conservé','warn');
   }
 }
+var iconCp='cp ../icon.png assets/icon.png';
+if(newYaml.indexOf(iconCp)!==-1){
+  newYaml=newYaml.split(iconCp).join('if [ -f ../icon-maskable.png ]; then cp ../icon-maskable.png assets/icon.png; echo "Icone adaptative utilisee"; else cp ../icon.png assets/icon.png; fi');
+  logMsg('🎯 Icône Android : icon-maskable.png si présente','info');
+}
 var newEncoded=utf8_to_b64(newYaml);
 var sha=null;
 var fileExists=false;
