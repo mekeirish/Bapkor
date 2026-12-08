@@ -4830,6 +4830,89 @@ function manualCheck(){if(!buildInProgress){logMsg('⚠️ Aucun build en cours'
 async function pushCodeToSandbox(token,code,owner,repo){owner=owner||SANDBOX_OWNER;repo=repo||SANDBOX_REPO;logMsg('📤 Envoi code vers '+owner+'/'+repo+'...','info');try{var sha=null;var getRes=await fetch('https://api.github.com/repos/'+owner+'/'+repo+'/contents/index.html?ref='+encodeURIComponent(currentBranch),{headers:{'Authorization':'Bearer '+token}});if(getRes.ok){var d=await getRes.json();sha=d.sha;}else if(getRes.status!==404){var e=await getRes.json();throw new Error(e.message||'Erreur');}var encoded=btoa(unescape(encodeURIComponent(code)));var body={message:'feat: mise à jour depuis APKor (code direct)',content:encoded,branch:currentBranch};if(sha)body.sha=sha;var putRes=await fetch('https://api.github.com/repos/'+owner+'/'+repo+'/contents/index.html',{method:'PUT',headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});if(!putRes.ok){var err=await putRes.json();throw new Error(err.message||'Erreur');}logMsg('✅ index.html mis à jour','success');return true;}catch(err){logMsg('❌ '+err.message,'error');throw err;}}
 function utf8_to_b64(str){return btoa(encodeURIComponent(str).replace(/%([0-9A-F]{2})/g,function(match,p1){return String.fromCharCode(parseInt(p1,16));}));}
 
+function getCallDirectSteps(appId) {
+  return `      - name: 📞 Appel direct natif (CallDirect)
+        run: |
+          cd capacitor-app
+          if [ -f www/.need_call_shim ]; then
+            echo "Appel direct detecte : activation du plugin natif"
+            MANIFEST="android/app/src/main/AndroidManifest.xml"
+            JAVA_DIR="android/app/src/main/java/${appId.replace(/\./g, '/')}"
+            if ! grep -q "android.permission.CALL_PHONE" "$MANIFEST"; then
+              sed -i "/<manifest/a\\    <uses-permission android:name=\\"android.permission.CALL_PHONE\\" />" "$MANIFEST"
+            fi
+            if ! grep -q "android.hardware.telephony" "$MANIFEST"; then
+              sed -i "/<manifest/a\\    <uses-feature android:name=\\"android.hardware.telephony\\" android:required=\\"false\\" />" "$MANIFEST"
+            fi
+            mkdir -p "$JAVA_DIR"
+
+            cat > "$JAVA_DIR/CallDirectPlugin.java" << 'JAVAEOF'
+          package ${appId};
+
+          import android.Manifest;
+          import android.content.Intent;
+          import android.net.Uri;
+          import com.getcapacitor.PermissionState;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import com.getcapacitor.annotation.Permission;
+          import com.getcapacitor.annotation.PermissionCallback;
+
+          @CapacitorPlugin(name = "CallDirect", permissions = {
+                  @Permission(alias = "phone", strings = { Manifest.permission.CALL_PHONE })
+          })
+          public class CallDirectPlugin extends Plugin {
+
+              @PluginMethod
+              public void appeler(PluginCall call) {
+                  String numero = call.getString("numero");
+                  if (numero == null || numero.trim().length() == 0) {
+                      call.reject("Numero manquant");
+                      return;
+                  }
+                  if (getPermissionState("phone") != PermissionState.GRANTED) {
+                      requestPermissionForAlias("phone", call, "phonePermCallback");
+                      return;
+                  }
+                  composer(call);
+              }
+
+              @PermissionCallback
+              private void phonePermCallback(PluginCall call) {
+                  if (getPermissionState("phone") == PermissionState.GRANTED) {
+                      composer(call);
+                  } else {
+                      call.reject("Permission d'appel refusee");
+                  }
+              }
+
+              private void composer(PluginCall call) {
+                  try {
+                      String numero = call.getString("numero", "").replaceAll("[^0-9+*#]", "");
+                      Intent i = new Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(numero)));
+                      i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      getContext().startActivity(i);
+                      call.resolve();
+                  } catch (Exception e) {
+                      call.reject("Appel impossible : " + e.getMessage());
+                  }
+              }
+          }
+          JAVAEOF
+
+            if ! grep -q "CallDirectPlugin" "$JAVA_DIR/MainActivity.java"; then
+              sed -i 's/super.onCreate(savedInstanceState);/registerPlugin(CallDirectPlugin.class);\\n        super.onCreate(savedInstanceState);/' "$JAVA_DIR/MainActivity.java"
+            fi
+            if ! grep -q "registerPlugin(CallDirectPlugin.class)" "$JAVA_DIR/MainActivity.java"; then echo "ERREUR : CallDirect non enregistre"; exit 1; fi
+            npx cap sync android
+          else
+            echo "Pas d'appel direct detecte"
+          fi
+
+`;
+}
 async function ensureWorkflowExists(token,targetOwner,targetRepo){
   logMsg('📄 Vérification workflow...','info');
   var appName = byId('appNameInput').value.trim() || targetRepo;
@@ -4863,7 +4946,7 @@ var audioDiag=''
 if(newYaml.indexOf(audioAnchor)===-1){
   logMsg('⚠️ Ancre workflow introuvable : plugin son interne non injecté','warn');
 }else{
-  newYaml=newYaml.replace(audioAnchor,function(){ return getInternalAudioSteps(appId)+audioDiag+getWakeNotifySteps(appId)+getNativeKitSteps(appId)+getTtsSteps()+(playMode?getPlayModeStep():'')+audioAnchor; });
+  newYaml=newYaml.replace(audioAnchor,function(){ return getInternalAudioSteps(appId)+audioDiag+getWakeNotifySteps(appId)+getNativeKitSteps(appId)+getTtsSteps()+getCallDirectSteps(appId)+(playMode?getPlayModeStep():'')+audioAnchor; });
 }
 var sdkAnchor='      - name: 🔐 Détection et injection automatique des permissions';
 if(newYaml.indexOf(sdkAnchor)===-1){
