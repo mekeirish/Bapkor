@@ -4830,120 +4830,6 @@ function manualCheck(){if(!buildInProgress){logMsg('⚠️ Aucun build en cours'
 async function pushCodeToSandbox(token,code,owner,repo){owner=owner||SANDBOX_OWNER;repo=repo||SANDBOX_REPO;logMsg('📤 Envoi code vers '+owner+'/'+repo+'...','info');try{var sha=null;var getRes=await fetch('https://api.github.com/repos/'+owner+'/'+repo+'/contents/index.html?ref='+encodeURIComponent(currentBranch),{headers:{'Authorization':'Bearer '+token}});if(getRes.ok){var d=await getRes.json();sha=d.sha;}else if(getRes.status!==404){var e=await getRes.json();throw new Error(e.message||'Erreur');}var encoded=btoa(unescape(encodeURIComponent(code)));var body={message:'feat: mise à jour depuis APKor (code direct)',content:encoded,branch:currentBranch};if(sha)body.sha=sha;var putRes=await fetch('https://api.github.com/repos/'+owner+'/'+repo+'/contents/index.html',{method:'PUT',headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});if(!putRes.ok){var err=await putRes.json();throw new Error(err.message||'Erreur');}logMsg('✅ index.html mis à jour','success');return true;}catch(err){logMsg('❌ '+err.message,'error');throw err;}}
 function utf8_to_b64(str){return btoa(encodeURIComponent(str).replace(/%([0-9A-F]{2})/g,function(match,p1){return String.fromCharCode(parseInt(p1,16));}));}
 
-function getLocalHttpStep() {
-  // Appli de connexion à un serveur du réseau local (ex. Remota) : repérée par <meta name="apkor-local-network">
-  var I = '          ';
-  return ''
-  +'      - name: 🌐 Réseau local HTTP (si demandé par l\'appli)\n'
-  +'        run: |\n'
-  +I+'cd capacitor-app\n'
-  +I+'if grep -rq "apkor-local-network" www; then\n'
-  +I+'  cat > local-net.js << \'NODEEOF\'\n'
-  +I+'const fs = require("fs");\n'
-  +I+'const cp = "capacitor.config.json";\n'
-  +I+'const cfg = JSON.parse(fs.readFileSync(cp, "utf8"));\n'
-  +I+'cfg.server = Object.assign({}, cfg.server, { androidScheme: "http", cleartext: true, allowNavigation: ["*"] });\n'
-  +I+'fs.writeFileSync(cp, JSON.stringify(cfg, null, 2), "utf8");\n'
-  +I+'const mp = "android/app/src/main/AndroidManifest.xml";\n'
-  +I+'let m = fs.readFileSync(mp, "utf8");\n'
-  +I+'if (m.indexOf("usesCleartextTraffic") === -1) {\n'
-  +I+'  m = m.replace("<application", "<application android:usesCleartextTraffic=\\"true\\"");\n'
-  +I+'}\n'
-  +I+'fs.writeFileSync(mp, m, "utf8");\n'
-  +I+'console.log("Reseau local HTTP active");\n'
-  +I+'NODEEOF\n'
-  +I+'  node local-net.js\n'
-  +I+'  rm -f local-net.js\n'
-  +I+'  grep -n "usesCleartextTraffic" android/app/src/main/AndroidManifest.xml || echo "ERREUR : cleartext absent"\n'
-  +I+'  cat capacitor.config.json\n'
-  +I+'else\n'
-  +I+'  echo "Pas de reseau local demande"\n'
-  +I+'fi\n'
-  +'\n';
-}
-function getCallDirectSteps(appId) {
-  return `      - name: 📞 Appel direct natif (CallDirect)
-        run: |
-          cd capacitor-app
-          if [ -f www/.need_call_shim ]; then
-            echo "Appel direct detecte : activation du plugin natif"
-            MANIFEST="android/app/src/main/AndroidManifest.xml"
-            JAVA_DIR="android/app/src/main/java/${appId.replace(/\./g, '/')}"
-            if ! grep -q "android.permission.CALL_PHONE" "$MANIFEST"; then
-              sed -i "/<manifest/a\\    <uses-permission android:name=\\"android.permission.CALL_PHONE\\" />" "$MANIFEST"
-            fi
-            if ! grep -q "android.hardware.telephony" "$MANIFEST"; then
-              sed -i "/<manifest/a\\    <uses-feature android:name=\\"android.hardware.telephony\\" android:required=\\"false\\" />" "$MANIFEST"
-            fi
-            mkdir -p "$JAVA_DIR"
-
-            cat > "$JAVA_DIR/CallDirectPlugin.java" << 'JAVAEOF'
-          package ${appId};
-
-          import android.Manifest;
-          import android.content.Intent;
-          import android.net.Uri;
-          import com.getcapacitor.PermissionState;
-          import com.getcapacitor.Plugin;
-          import com.getcapacitor.PluginCall;
-          import com.getcapacitor.PluginMethod;
-          import com.getcapacitor.annotation.CapacitorPlugin;
-          import com.getcapacitor.annotation.Permission;
-          import com.getcapacitor.annotation.PermissionCallback;
-
-          @CapacitorPlugin(name = "CallDirect", permissions = {
-                  @Permission(alias = "phone", strings = { Manifest.permission.CALL_PHONE })
-          })
-          public class CallDirectPlugin extends Plugin {
-
-              @PluginMethod
-              public void appeler(PluginCall call) {
-                  String numero = call.getString("numero");
-                  if (numero == null || numero.trim().length() == 0) {
-                      call.reject("Numero manquant");
-                      return;
-                  }
-                  if (getPermissionState("phone") != PermissionState.GRANTED) {
-                      requestPermissionForAlias("phone", call, "phonePermCallback");
-                      return;
-                  }
-                  composer(call);
-              }
-
-              @PermissionCallback
-              private void phonePermCallback(PluginCall call) {
-                  if (getPermissionState("phone") == PermissionState.GRANTED) {
-                      composer(call);
-                  } else {
-                      call.reject("Permission d'appel refusee");
-                  }
-              }
-
-              private void composer(PluginCall call) {
-                  try {
-                      String numero = call.getString("numero", "").replaceAll("[^0-9+*#]", "");
-                      Intent i = new Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(numero)));
-                      i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                      getContext().startActivity(i);
-                      call.resolve();
-                  } catch (Exception e) {
-                      call.reject("Appel impossible : " + e.getMessage());
-                  }
-              }
-          }
-          JAVAEOF
-
-            if ! grep -q "CallDirectPlugin" "$JAVA_DIR/MainActivity.java"; then
-              sed -i 's/super.onCreate(savedInstanceState);/registerPlugin(CallDirectPlugin.class);\\n        super.onCreate(savedInstanceState);/' "$JAVA_DIR/MainActivity.java"
-            fi
-            if ! grep -q "registerPlugin(CallDirectPlugin.class)" "$JAVA_DIR/MainActivity.java"; then echo "ERREUR : CallDirect non enregistre"; exit 1; fi
-            npx cap sync android
-          else
-            echo "Pas d'appel direct detecte"
-          fi
-
-`;
-}
 async function ensureWorkflowExists(token,targetOwner,targetRepo){
   logMsg('📄 Vérification workflow...','info');
   var appName = byId('appNameInput').value.trim() || targetRepo;
@@ -5041,6 +4927,35 @@ var iconCp='cp ../icon.png assets/icon.png';
 if(newYaml.indexOf(iconCp)!==-1){
   newYaml=newYaml.split(iconCp).join('if [ -f ../icon-maskable.png ]; then cp ../icon-maskable.png assets/icon.png; echo "Icone adaptative utilisee"; else cp ../icon.png assets/icon.png; fi');
   logMsg('🎯 Icône Android : icon-maskable.png si présente','info');
+}
+// La page principale est toujours index.html, même si le dépôt contient d'autres pages (ex. privacy.html)
+var htmlFind='find . -maxdepth 1 -name "*.html" | head -n 1';
+if(newYaml.indexOf(htmlFind)!==-1){
+  newYaml=newYaml.split(htmlFind).join('{ [ -f index.html ] && echo ./index.html || find . -maxdepth 1 -name "*.html"; } | head -n 1');
+  logMsg('📄 Page principale : index.html','info');
+}else{
+  logMsg('⚠️ Recherche de la page principale introuvable dans le workflow','warn');
+}
+// Contrôle : le build s'arrête si les modules natifs ne sont pas dans index.html
+var iconAnchor='      - name: Génération icône';
+if(newYaml.indexOf(iconAnchor)!==-1){
+  newYaml=newYaml.replace(iconAnchor,function(){ return ''
+    +'      - name: 🔎 Contrôle des modules natifs dans index.html\n'
+    +'        run: |\n'
+    +'          cd capacitor-app/www\n'
+    +'          if [ -f index.html ] && ! grep -q "bridge.js" index.html; then echo "ERREUR : modules natifs absents de index.html"; exit 1; fi\n'
+    +'          echo "Modules natifs presents"\n'
+    +'\n'+iconAnchor; });
+}
+// Mode Play Store : retire aussi les alarmes exactes ajoutées par les bibliothèques
+var permList=/ +echo "Permissions finales :"\n[^\n]*\n/;
+if(playMode && permList.test(newYaml)){
+  newYaml=newYaml.replace(permList,function(bloc){ return bloc
+    +'          grep -q "xmlns:tools" "$MANIFEST" || sed -i "s|<manifest |<manifest xmlns:tools=\\"http://schemas.android.com/tools\\" |" "$MANIFEST"\n'
+    +'          for P in USE_EXACT_ALARM SCHEDULE_EXACT_ALARM USE_FULL_SCREEN_INTENT; do\n'
+    +'            sed -i "/<application/i\\    <uses-permission android:name=\\"android.permission.$P\\" tools:node=\\"remove\\" />" "$MANIFEST"\n'
+    +'          done\n'; });
+  logMsg('⏰ Alarmes exactes retirées (bibliothèques comprises)','info');
 }
 var newEncoded=utf8_to_b64(newYaml);
 var sha=null;
