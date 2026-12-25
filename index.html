@@ -3931,6 +3931,35 @@ function injectPlayToggle(){
   byId('playPackBtn').addEventListener('click',function(){generatePlayPack();});
 }
 injectPlayToggle();
+function injectAdiField(){
+  if(byId('adiInput'))return;
+  var box=byId('appIdField');
+  if(!box)return;
+  var wrap=document.createElement('div');
+  wrap.style.marginTop='10px';
+  wrap.innerHTML='<label class="field-label">🔏 Code d\'enregistrement Google (facultatif)</label>'
+    +'<input id="adiInput" class="field mono" type="text" placeholder="Colle le code donné par la Play Console">';
+  box.appendChild(wrap);
+}
+function getAdiStep(){
+  var input=byId('adiInput');
+  var code=input?input.value.trim():'';
+  if(!code)return '';
+  logMsg('🔏 adi-registration.properties ajouté à l\'APK','info');
+  return `      - name: 🔏 Enregistrement développeur Android
+        run: |
+          mkdir -p capacitor-app/android/app/src/main/assets
+          echo "${utf8_to_b64(code)}" | base64 -d > capacitor-app/android/app/src/main/assets/adi-registration.properties
+
+`;
+}
+(function(){
+  injectAdiField();
+  var basePlaySteps=getPlaySteps;
+  getPlaySteps=function(repoName){
+    return getAdiStep()+basePlaySteps(repoName);
+  };
+})();
 const PLAY_EMAIL_KEY = 'apkor_play_email';
 let playPackBusy = false;
 function blobToDataUrl(blob){
