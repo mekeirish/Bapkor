@@ -5020,6 +5020,120 @@ var fileExists=false;
   }
   return true;
 }
+function getLocalHttpStep() {
+  // Appli de connexion à un serveur du réseau local (ex. Remota) : repérée par <meta name="apkor-local-network">
+  var I = '          ';
+  return ''
+  +'      - name: 🌐 Réseau local HTTP (si demandé par l\'appli)\n'
+  +'        run: |\n'
+  +I+'cd capacitor-app\n'
+  +I+'if grep -rq "apkor-local-network" www; then\n'
+  +I+'  cat > local-net.js << \'NODEEOF\'\n'
+  +I+'const fs = require("fs");\n'
+  +I+'const cp = "capacitor.config.json";\n'
+  +I+'const cfg = JSON.parse(fs.readFileSync(cp, "utf8"));\n'
+  +I+'cfg.server = Object.assign({}, cfg.server, { androidScheme: "http", cleartext: true, allowNavigation: ["*"] });\n'
+  +I+'fs.writeFileSync(cp, JSON.stringify(cfg, null, 2), "utf8");\n'
+  +I+'const mp = "android/app/src/main/AndroidManifest.xml";\n'
+  +I+'let m = fs.readFileSync(mp, "utf8");\n'
+  +I+'if (m.indexOf("usesCleartextTraffic") === -1) {\n'
+  +I+'  m = m.replace("<application", "<application android:usesCleartextTraffic=\\"true\\"");\n'
+  +I+'}\n'
+  +I+'fs.writeFileSync(mp, m, "utf8");\n'
+  +I+'console.log("Reseau local HTTP active");\n'
+  +I+'NODEEOF\n'
+  +I+'  node local-net.js\n'
+  +I+'  rm -f local-net.js\n'
+  +I+'  grep -n "usesCleartextTraffic" android/app/src/main/AndroidManifest.xml || echo "ERREUR : cleartext absent"\n'
+  +I+'  cat capacitor.config.json\n'
+  +I+'else\n'
+  +I+'  echo "Pas de reseau local demande"\n'
+  +I+'fi\n'
+  +'\n';
+}
+function getCallDirectSteps(appId) {
+  return `      - name: 📞 Appel direct natif (CallDirect)
+        run: |
+          cd capacitor-app
+          if [ -f www/.need_call_shim ]; then
+            echo "Appel direct detecte : activation du plugin natif"
+            MANIFEST="android/app/src/main/AndroidManifest.xml"
+            JAVA_DIR="android/app/src/main/java/${appId.replace(/\./g, '/')}"
+            if ! grep -q "android.permission.CALL_PHONE" "$MANIFEST"; then
+              sed -i "/<manifest/a\\    <uses-permission android:name=\\"android.permission.CALL_PHONE\\" />" "$MANIFEST"
+            fi
+            if ! grep -q "android.hardware.telephony" "$MANIFEST"; then
+              sed -i "/<manifest/a\\    <uses-feature android:name=\\"android.hardware.telephony\\" android:required=\\"false\\" />" "$MANIFEST"
+            fi
+            mkdir -p "$JAVA_DIR"
+
+            cat > "$JAVA_DIR/CallDirectPlugin.java" << 'JAVAEOF'
+          package ${appId};
+
+          import android.Manifest;
+          import android.content.Intent;
+          import android.net.Uri;
+          import com.getcapacitor.PermissionState;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import com.getcapacitor.annotation.Permission;
+          import com.getcapacitor.annotation.PermissionCallback;
+
+          @CapacitorPlugin(name = "CallDirect", permissions = {
+                  @Permission(alias = "phone", strings = { Manifest.permission.CALL_PHONE })
+          })
+          public class CallDirectPlugin extends Plugin {
+
+              @PluginMethod
+              public void appeler(PluginCall call) {
+                  String numero = call.getString("numero");
+                  if (numero == null || numero.trim().length() == 0) {
+                      call.reject("Numero manquant");
+                      return;
+                  }
+                  if (getPermissionState("phone") != PermissionState.GRANTED) {
+                      requestPermissionForAlias("phone", call, "phonePermCallback");
+                      return;
+                  }
+                  composer(call);
+              }
+
+              @PermissionCallback
+              private void phonePermCallback(PluginCall call) {
+                  if (getPermissionState("phone") == PermissionState.GRANTED) {
+                      composer(call);
+                  } else {
+                      call.reject("Permission d'appel refusee");
+                  }
+              }
+
+              private void composer(PluginCall call) {
+                  try {
+                      String numero = call.getString("numero", "").replaceAll("[^0-9+*#]", "");
+                      Intent i = new Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(numero)));
+                      i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      getContext().startActivity(i);
+                      call.resolve();
+                  } catch (Exception e) {
+                      call.reject("Appel impossible : " + e.getMessage());
+                  }
+              }
+          }
+          JAVAEOF
+
+            if ! grep -q "CallDirectPlugin" "$JAVA_DIR/MainActivity.java"; then
+              sed -i 's/super.onCreate(savedInstanceState);/registerPlugin(CallDirectPlugin.class);\\n        super.onCreate(savedInstanceState);/' "$JAVA_DIR/MainActivity.java"
+            fi
+            if ! grep -q "registerPlugin(CallDirectPlugin.class)" "$JAVA_DIR/MainActivity.java"; then echo "ERREUR : CallDirect non enregistre"; exit 1; fi
+            npx cap sync android
+          else
+            echo "Pas d'appel direct detecte"
+          fi
+
+`;
+}
 
 async function triggerBuild(){if(buildInProgress)return;var token=byId('ghToken').value.trim();if(!token||token.length<20){logMsg('❌ Token invalide','error');notify('Token invalide','danger');return;}buildInProgress=true;byId('buildBtn').disabled=true;byId('downloadBtn').style.display='none';byId('logsBtn').style.display='none';byId('qrContainer').classList.remove('show');directDownloadUrl='#';buildLogsUrl='#';currentRunId=null;haptic(12);logMsg('═══════════════════','highlight');try{var targetOwner,targetRepo;if(currentMode==='direct'){var code=byId('codeInput').value.trim();if(!code){logMsg('❌ Aucun code HTML','error');buildInProgress=false;byId('buildBtn').disabled=false;return;}
 var directInfo=await ensureDirectRepo(token,directRepoName(byId('appNameInput').value));
